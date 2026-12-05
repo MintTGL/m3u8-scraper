@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write # create/update the playlist release
 
 concurrency: publish-playlist
 
@@ -30,12 +30,12 @@ jobs:
           WAIT_MS: ${{ vars.WAIT_MS || '10000' }}
           FOLLOW: ${{ vars.FOLLOW }}
           MAX_FOLLOW: ${{ vars.MAX_FOLLOW || '30' }}
-          LOGO_BASE_URL: https://github.com/${{ github.repository_owner }}/m3u8-playlist/releases/download/playlist/
-      # Public repo holding only the release, so the link works without a GitHub login.
+          LOGO_BASE_URL: https://github.com/${{ github.repository }}/releases/download/playlist/
+      # This repo is public, so the release files work without a GitHub login.
       - name: Publish release
         env:
-          GH_TOKEN: ${{ secrets.PLAYLIST_TOKEN }}
-          REPO: ${{ github.repository_owner }}/m3u8-playlist
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           gh release view playlist -R "$REPO" >/dev/null 2>&1 ||
             gh release create playlist -R "$REPO" --title "Playlist" --notes "Refreshed every 15 minutes."
