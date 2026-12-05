@@ -1,5 +1,6 @@
 import { chromium } from 'playwright';
-import { writeFile } from 'node:fs/promises';
+import { writeFile, mkdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 
 // Headers a player needs to replay the request the browser made.
 const KEEP = ['referer', 'origin', 'user-agent', 'cookie', 'authorization'];
@@ -7,8 +8,9 @@ const STREAM = /https?:\/\/[^"'\s<>]+?\.(?:m3u8|flv)[^"'\s<>]*/gi;
 
 export function buildPlaylist(streams) {
   const lines = ['#EXTM3U'];
-  for (const { name, url, headers } of streams) {
-    lines.push(`#EXTINF:-1,${name.replace(/[\r\n,]/g, ' ')}`);
+  for (const { name, url, headers, logo, group } of streams) {
+    const attr = (k, v) => (v ? ` ${k}="${v.replace(/"/g, '')}"` : '');
+    lines.push(`#EXTINF:-1${attr('tvg-logo', logo)}${attr('group-title', group)},${name.replace(/[\r\n,]/g, ' ')}`);
     // VLC reads EXTVLCOPT; TiviMate / OTT Navigator / Kodi read EXTHTTP (incl. cookie + authorization).
     if (headers.referer) lines.push(`#EXTVLCOPT:http-referrer=${headers.referer}`);
     if (headers['user-agent']) lines.push(`#EXTVLCOPT:http-user-agent=${headers['user-agent']}`);
@@ -75,14 +77,50 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
       ? (await page.locator('a[href]').evaluateAll((as) => as.map((a) => a.href.split('#')[0]))).filter((h) => follow.test(h))
       : [];
     const title = (await page.title()) || new URL(site).hostname;
+    const logos = await findLogos(page, title);
+    const group = new URL(page.url()).hostname;
     const out = [];
     let i = 0;
     for (const [url, h] of found) {
-      out.push({ name: found.size > 1 ? `${title} #${++i}` : title, url, headers: pick(await h) });
+      out.push({ name: found.size > 1 ? `${title} #${++i}` : title, url, headers: pick(await h), logos, group });
     }
     return { streams: out, links: [...new Set(links)] };
   } finally {
     await ctx.close();
+  }
+}
+
+// "Trực tiếp Napoli vs Lecce vào 02:45" -> ['Napoli', 'Lecce']
+export const teamsFromTitle = (title) =>
+  title.match(/(?:trực tiếp\s+)?(.+?)\s+vs\.?\s+(.+?)(?:\s+(?:vào|lúc)\s|\s+-\s|$)/i)?.slice(1, 3) ?? [];
+
+// [home, away] logo URLs: images whose alt is the team name (giovang), else xoilac's team-logo class.
+// shortcut: covers the two sites tested; a new site whose logos have neither needs its selector added here.
+async function findLogos(page, title) {
+  const logos = await page.evaluate((teams) => {
+    const src = (i) => i && (i.currentSrc || i.src || i.dataset.src);
+    const byAlt = teams.map((t) => src([...document.images].find((i) => i.alt.trim().toLowerCase() === t.toLowerCase())));
+    if (teams.length && byAlt.every(Boolean)) return byAlt;
+    const byClass = [...document.querySelectorAll('img[class*="team-logo"]')].slice(0, 2).map(src);
+    return byClass.length ? byClass : byAlt;
+  }, teamsFromTitle(title));
+  // xoilac serves 50px thumbnails at .../image/small; .../image is the full-size logo.
+  return logos.filter((u) => u?.startsWith('http')).map((u) => u.replace(/\/image\/small$/, '/image'));
+}
+
+// Home logo on the left half, away on the right, as one square PNG. False if either image won't load.
+async function halfLogo(browser, home, away, file) {
+  const page = await browser.newPage({ viewport: { width: 512, height: 512 } });
+  try {
+    const cell = (src) => `<div style="flex:1;display:flex;align-items:center;justify-content:center;padding:20px">
+      <img src="${src.replace(/["<>]/g, encodeURIComponent)}" style="width:100%;height:100%;object-fit:contain"></div>`;
+    await page.setContent(`<body style="margin:0;display:flex;width:512px;height:512px">${cell(home)}${cell(away)}</body>`);
+    const ok = await page.evaluate(() => Promise.all([...document.images].map((i) => i.decode().then(() => true, () => false))));
+    if (!ok.every(Boolean)) return false;
+    await page.screenshot({ path: file, omitBackground: true });
+    return true;
+  } finally {
+    await page.close();
   }
 }
 
@@ -127,6 +165,19 @@ async function main() {
   const pages = [...roots, ...(await scrapeAll(linked, null))];
   const seen = new Set();
   const streams = pages.flatMap((r) => r.streams).filter((s) => !seen.has(s.url) && seen.add(s.url));
+
+  // Half-half logos go to logos/ and are served from LOGO_BASE_URL (the workflow uploads them next to the playlist).
+  const logoBase = process.env.LOGO_BASE_URL;
+  const made = new Map();
+  if (logoBase) await mkdir('logos', { recursive: true });
+  for (const s of streams) {
+    if (logoBase && s.logos.length === 2) {
+      const file = createHash('sha1').update(s.logos.join('|')).digest('hex').slice(0, 16) + '.png';
+      if (!made.has(file)) made.set(file, await halfLogo(browser, ...s.logos, `logos/${file}`));
+      if (made.get(file)) s.logo = logoBase + file;
+    }
+    s.logo ||= s.logos[0]; // fall back to the home team's logo
+  }
   await browser.close();
 
   // Don't overwrite a good playlist with an empty one.

@@ -30,6 +30,7 @@ jobs:
           WAIT_MS: ${{ vars.WAIT_MS || '10000' }}
           FOLLOW: ${{ vars.FOLLOW }}
           MAX_FOLLOW: ${{ vars.MAX_FOLLOW || '30' }}
+          LOGO_BASE_URL: https://github.com/${{ github.repository_owner }}/m3u8-playlist/releases/download/playlist/
       # Public repo holding only the release, so the link works without a GitHub login.
       - name: Publish release
         env:
@@ -38,4 +39,9 @@ jobs:
         run: |
           gh release view playlist -R "$REPO" >/dev/null 2>&1 ||
             gh release create playlist -R "$REPO" --title "Playlist" --notes "Refreshed every 6 hours."
-          gh release upload playlist playlist.m3u8 -R "$REPO" --clobber
+          shopt -s nullglob
+          gh release upload playlist playlist.m3u8 logos/*.png -R "$REPO" --clobber
+          # Drop logos of matches no longer in the playlist (a release holds at most 1000 files).
+          for a in $(gh release view playlist -R "$REPO" --json assets -q '.assets[].name'); do
+            [ "$a" = playlist.m3u8 ] || [ -f "logos/$a" ] || gh release delete-asset playlist "$a" -R "$REPO" -y
+          done

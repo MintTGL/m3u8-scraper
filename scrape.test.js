@@ -25,3 +25,15 @@ test('finds stream links in escaped HTML/JSON', async () => {
     <a href="https://cdn.x/b.flv?k=1&amp;t=2">x</a> {"u":"https:\\/\\/cdn.x\\/c.m3u8"}`;
   assert.deepEqual(findStreams(html), ['https://cdn.x/a/a@720p.m3u8', 'https://cdn.x/b.flv?k=1&t=2', 'https://cdn.x/c.m3u8']);
 });
+
+test('playlist carries logo and group per stream', () => {
+  const out = buildPlaylist([{ name: 'A vs B', url: 'https://cdn/a.flv', headers: {}, logo: 'https://x/l.png', group: 'site.cc' }]);
+  assert.equal(out, '#EXTM3U\n#EXTINF:-1 tvg-logo="https://x/l.png" group-title="site.cc",A vs B\nhttps://cdn/a.flv\n');
+});
+
+test('team names from page titles', async () => {
+  const { teamsFromTitle } = await import('./scrape.js');
+  assert.deepEqual(teamsFromTitle('Trực tiếp Napoli vs Lecce vào 02:45 06/12'), ['Napoli', 'Lecce']);
+  assert.deepEqual(teamsFromTitle('Trực tiếp Villarreal vs Real Sociedad lúc 00:30 ngày 06/12/2026 - Xoilac TV'), ['Villarreal', 'Real Sociedad']);
+  assert.deepEqual(teamsFromTitle('Giovang TV - Xem Trực Tiếp'), []);
+});
