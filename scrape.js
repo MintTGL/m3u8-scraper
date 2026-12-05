@@ -20,7 +20,21 @@ export function buildPlaylist(streams) {
 
 const pick = (h) => Object.fromEntries(KEEP.filter((k) => h[k]).map((k) => [k, h[k]]));
 
-async function scrapeSite(browser, site, extraHeaders, waitMs) {
+// Link shorteners (bit.ly etc.) may show a "Continue to destination" preview page instead of redirecting.
+async function passInterstitial(page) {
+  const go = page.getByText(/continue to destination/i).first();
+  if (!(await go.isVisible().catch(() => false))) return;
+  // A cookie banner can cover the button; decline it first.
+  const reject = page.getByRole('button', { name: /reject all/i }).first();
+  if (await reject.isVisible().catch(() => false)) await reject.click().catch(() => {});
+  const from = page.url();
+  await go.click();
+  await page.waitForURL((u) => u.href !== from, { timeout: 30_000 }).catch(() => {});
+  await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => {});
+}
+
+async function scrapeSite(browser, site, auth, waitMs) {
+  const extraHeaders = auth[new URL(site).hostname] || {};
   const ctx = await browser.newContext({ extraHTTPHeaders: extraHeaders });
   const page = await ctx.newPage();
   const found = new Map(); // url -> Promise<headers>
@@ -31,11 +45,20 @@ async function scrapeSite(browser, site, extraHeaders, waitMs) {
   });
   try {
     await page.goto(site, { waitUntil: 'networkidle', timeout: 60_000 }).catch(() => {});
+    await passInterstitial(page);
+    // Ended up on another host (shortener/redirect) that has its own auth: reload with it.
+    if (page.url() !== site) console.log(`${site} -> ${page.url()}`);
+    const landed = auth[new URL(page.url()).hostname];
+    if (landed && landed !== extraHeaders) {
+      await ctx.setExtraHTTPHeaders(landed);
+      found.clear();
+      await page.reload({ waitUntil: 'networkidle', timeout: 60_000 }).catch(() => {});
+    }
     await page.waitForTimeout(waitMs);
     // Links sitting in the HTML/JS that the player didn't request yet.
     const html = (await page.content()).replaceAll('\\/', '/').replaceAll('&amp;', '&');
     for (const [url] of html.matchAll(M3U8)) {
-      if (!found.has(url)) found.set(url, Promise.resolve({ referer: site, ...lower(extraHeaders) }));
+      if (!found.has(url)) found.set(url, Promise.resolve({ referer: page.url(), ...lower(landed || extraHeaders) }));
     }
     const title = (await page.title()) || new URL(site).hostname;
     const out = [];
@@ -63,7 +86,7 @@ async function main() {
   const streams = [];
   for (const site of sites) {
     try {
-      const found = await scrapeSite(browser, site, auth[new URL(site).hostname] || {}, waitMs);
+      const found = await scrapeSite(browser, site, auth, waitMs);
       console.log(`${site}: ${found.length} m3u8`);
       streams.push(...found);
     } catch (e) {
