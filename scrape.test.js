@@ -37,3 +37,9 @@ test('team names from page titles', async () => {
   assert.deepEqual(teamsFromTitle('Trực tiếp Villarreal vs Real Sociedad lúc 00:30 ngày 06/12/2026 - Xoilac TV'), ['Villarreal', 'Real Sociedad']);
   assert.deepEqual(teamsFromTitle('Giovang TV - Xem Trực Tiếp'), []);
 });
+
+test('stream links must have a stream path; " | " ends a team name', async () => {
+  const { findStreams, teamsFromTitle } = await import('./scrape.js');
+  assert.deepEqual(findStreams('"https://p.x/embed/?id=1&streamUrl=https%3A%2F%2Fc.x%2Fplaylist.m3u8&a=1" "https://c.x/live/p.m3u8?s=1"'), ['https://c.x/live/p.m3u8?s=1']);
+  assert.deepEqual(teamsFromTitle('Trực tiếp Napoli vs Lecce | Serie A | Chuối Chiên TV'), ['Napoli', 'Lecce']);
+});

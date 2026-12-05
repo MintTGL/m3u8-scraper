@@ -20,10 +20,15 @@ export function buildPlaylist(streams) {
   return lines.join('\n') + '\n';
 }
 
+// The URL's path itself ends in .m3u8/.flv (not e.g. a player page with ?streamUrl=...m3u8).
+const isStream = (u) => {
+  try { return /\.(m3u8|flv)$/i.test(new URL(u).pathname); } catch { return false; }
+};
+
 // Stream links written in HTML/JS, incl. JSON escaped as \/ or HTML-escaped as &quot; / &amp;.
 export function findStreams(html) {
   const text = html.replaceAll('\\/', '/').replace(/&(quot|#0*34|#0*39|apos);/g, '"').replaceAll('&amp;', '&');
-  return [...new Set([...text.matchAll(STREAM)].map((m) => m[0]))];
+  return [...new Set([...text.matchAll(STREAM)].map((m) => m[0]))].filter(isStream);
 }
 
 const pick = (h) => Object.fromEntries(KEEP.filter((k) => h[k]).map((k) => [k, h[k]]));
@@ -47,10 +52,17 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
   const ctx = await browser.newContext({ extraHTTPHeaders: extraHeaders });
   const page = await ctx.newPage();
   const found = new Map(); // url -> Promise<headers>
+  const frames = new Set();
   // Catches m3u8/flv fetched by players, including inside iframes.
   page.on('request', (req) => {
     const url = req.url();
-    if (/\.(m3u8|flv)(\?|$)/i.test(url) && !found.has(url)) found.set(url, req.allHeaders());
+    if (!isStream(url) || req.redirectedFrom() || found.has(url)) return;
+    // Only a player's first stream: later ones are its variant/session playlists (often locked to this browser's IP).
+    // shortcut: a player that loads an ad playlist first would hide the real one; track per-frame order if that happens.
+    const frame = req.frame();
+    if (frames.has(frame)) return;
+    frames.add(frame);
+    found.set(url, req.allHeaders());
   });
   try {
     // Don't wait for 'networkidle': ad-heavy pages never go quiet. The fixed wait gives the player time instead.
@@ -64,6 +76,7 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
     if (landed && landed !== extraHeaders) {
       await ctx.setExtraHTTPHeaders(landed);
       found.clear();
+      frames.clear();
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => {});
     }
     // Moved on (interstitial clicked or reloaded with auth): give the new page its own wait.
@@ -92,7 +105,7 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
 
 // "Trực tiếp Napoli vs Lecce vào 02:45" -> ['Napoli', 'Lecce']
 export const teamsFromTitle = (title) =>
-  title.match(/(?:trực tiếp\s+)?(.+?)\s+vs\.?\s+(.+?)(?:\s+(?:vào|lúc)\s|\s+-\s|$)/i)?.slice(1, 3) ?? [];
+  title.match(/(?:trực tiếp\s+)?(.+?)\s+vs\.?\s+(.+?)(?:\s+(?:vào|lúc)\s|\s+[-|]\s|$)/i)?.slice(1, 3) ?? [];
 
 // [home, away] logo URLs: images whose alt is the team name (giovang), else xoilac's team-logo class.
 // shortcut: covers the two sites tested; a new site whose logos have neither needs its selector added here.
@@ -162,7 +175,8 @@ async function main() {
 
   const roots = await scrapeAll([...new Set(sites)], follow);
   const linked = [...new Set(roots.flatMap((r) => r.links.slice(0, maxFollow)))].filter((u) => !sites.includes(u));
-  const pages = [...roots, ...(await scrapeAll(linked, null))];
+  // Match pages first, so a stream also shown on a homepage keeps the match's name.
+  const pages = [...(await scrapeAll(linked, null)), ...roots];
   const seen = new Set();
   const streams = pages.flatMap((r) => r.streams).filter((s) => !seen.has(s.url) && seen.add(s.url));
 
@@ -182,7 +196,13 @@ async function main() {
 
   // Don't overwrite a good playlist with an empty one.
   if (!streams.length) throw new Error('no m3u8/flv links found on any site');
-  await writeFile(out, buildPlaylist(streams));
+  // A group named after the update time (in TIME_ZONE); players need one entry in it, which points back at the playlist.
+  const updated = new Date()
+    .toLocaleString('en-GB', { timeZone: process.env.TIME_ZONE || 'Europe/Helsinki', dateStyle: 'short', timeStyle: 'short' })
+    .replace(',', '');
+  const stamp = `Updated ${updated}`;
+  const self = logoBase ? `${logoBase}playlist.m3u8` : 'http://localhost/playlist.m3u8';
+  await writeFile(out, buildPlaylist([{ name: stamp, url: self, headers: {}, group: stamp }, ...streams]));
   console.log(`wrote ${streams.length} streams to ${out}`);
 }
 
