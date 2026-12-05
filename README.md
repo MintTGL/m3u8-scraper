@@ -13,8 +13,10 @@ Opens each site in headless Chromium, waits for it to load, collects every `.m3u
 
 Link shorteners (bit.ly) with a "Continue to destination" page are followed automatically.
 
-The workflow runs every 6 hours (and on demand from the Actions tab) and commits `playlist.m3u8`. Playlist URL:
-`https://raw.githubusercontent.com/<you>/<repo>/main/playlist.m3u8`
+The workflow runs every 6 hours (and on demand from the Actions tab) and uploads `playlist.m3u8` to the `playlist` release of the public repo `<owner>/m3u8-playlist`. Public link:
+`https://github.com/<owner>/m3u8-playlist/releases/download/playlist/playlist.m3u8`
+
+- **Secret `PLAYLIST_TOKEN`**: a fine-grained token with *Contents: read and write* on `m3u8-playlist` only.
 
 ## Local
 
