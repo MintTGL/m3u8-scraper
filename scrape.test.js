@@ -18,3 +18,10 @@ test('playlist carries auth headers per stream', () => {
     '',
   ].join('\n'));
 });
+
+test('finds stream links in escaped HTML/JSON', async () => {
+  const { findStreams } = await import('./scrape.js');
+  const html = `{&quot;url&quot;:&quot;https://cdn.x/a/a@720p.m3u8&quot;,&quot;m&quot;:&quot;https://cdn.x/a/a@720p.m3u8&quot;}
+    <a href="https://cdn.x/b.flv?k=1&amp;t=2">x</a> {"u":"https:\\/\\/cdn.x\\/c.m3u8"}`;
+  assert.deepEqual(findStreams(html), ['https://cdn.x/a/a@720p.m3u8', 'https://cdn.x/b.flv?k=1&t=2', 'https://cdn.x/c.m3u8']);
+});

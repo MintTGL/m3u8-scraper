@@ -18,6 +18,12 @@ export function buildPlaylist(streams) {
   return lines.join('\n') + '\n';
 }
 
+// Stream links written in HTML/JS, incl. JSON escaped as \/ or HTML-escaped as &quot; / &amp;.
+export function findStreams(html) {
+  const text = html.replaceAll('\\/', '/').replace(/&(quot|#0*34|#0*39|apos);/g, '"').replaceAll('&amp;', '&');
+  return [...new Set([...text.matchAll(STREAM)].map((m) => m[0]))];
+}
+
 const pick = (h) => Object.fromEntries(KEEP.filter((k) => h[k]).map((k) => [k, h[k]]));
 
 // Link shorteners (bit.ly etc.) may show a "Continue to destination" preview page instead of redirecting.
@@ -61,8 +67,7 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
     // Moved on (interstitial clicked or reloaded with auth): give the new page its own wait.
     if (page.url() !== before || landed) await page.waitForTimeout(waitMs);
     // Links sitting in the HTML/JS that the player didn't request yet.
-    const html = (await page.content()).replaceAll('\\/', '/').replaceAll('&amp;', '&');
-    for (const [url] of html.matchAll(STREAM)) {
+    for (const url of findStreams(await page.content())) {
       if (!found.has(url)) found.set(url, Promise.resolve({ referer: page.url(), ...lower(landed || extraHeaders) }));
     }
     // Pages linked from here to scrape too (e.g. match pages from a schedule page).
