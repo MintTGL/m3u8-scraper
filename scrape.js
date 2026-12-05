@@ -25,15 +25,16 @@ async function passInterstitial(page) {
   const go = page.getByText(/continue to destination/i).first();
   if (!(await go.isVisible().catch(() => false))) return;
   // A cookie banner can cover the button; decline it first.
-  const reject = page.getByRole('button', { name: /reject all/i }).first();
-  if (await reject.isVisible().catch(() => false)) await reject.click().catch(() => {});
+  const reject = page.locator('button:visible', { hasText: /reject all/i }).first();
+  await reject.click({ timeout: 5_000 }).catch(() => {});
   const from = page.url();
-  await go.click();
+  // dispatchEvent still works if a leftover overlay covers the button.
+  await go.dispatchEvent('click');
   await page.waitForURL((u) => u.href !== from, { timeout: 30_000 }).catch(() => {});
   await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => {});
 }
 
-async function scrapeSite(browser, site, auth, waitMs) {
+async function scrapeSite(browser, site, auth, waitMs, follow) {
   const extraHeaders = auth[new URL(site).hostname] || {};
   const ctx = await browser.newContext({ extraHTTPHeaders: extraHeaders });
   const page = await ctx.newPage();
@@ -60,13 +61,17 @@ async function scrapeSite(browser, site, auth, waitMs) {
     for (const [url] of html.matchAll(STREAM)) {
       if (!found.has(url)) found.set(url, Promise.resolve({ referer: page.url(), ...lower(landed || extraHeaders) }));
     }
+    // Pages linked from here to scrape too (e.g. match pages from a schedule page).
+    const links = follow
+      ? (await page.locator('a[href]').evaluateAll((as) => as.map((a) => a.href.split('#')[0]))).filter((h) => follow.test(h))
+      : [];
     const title = (await page.title()) || new URL(site).hostname;
     const out = [];
     let i = 0;
     for (const [url, h] of found) {
       out.push({ name: found.size > 1 ? `${title} #${++i}` : title, url, headers: pick(await h) });
     }
-    return out;
+    return { streams: out, links: [...new Set(links)] };
   } finally {
     await ctx.close();
   }
@@ -81,14 +86,24 @@ async function main() {
   const auth = JSON.parse(process.env.AUTH_HEADERS || '{}');
   const waitMs = Number(process.env.WAIT_MS || 10_000);
   const out = process.env.OUT || 'playlist.m3u8';
+  // e.g. FOLLOW=/truc-tiep/ : also scrape links on each SITES page whose URL matches this regex (one level deep).
+  const follow = process.env.FOLLOW ? new RegExp(process.env.FOLLOW) : null;
+  const maxFollow = Number(process.env.MAX_FOLLOW || 30);
 
   const browser = await chromium.launch();
   const streams = [];
-  for (const site of sites) {
+  const seen = new Set();
+  const queue = sites.map((url) => ({ url, follow }));
+  const visited = new Set();
+  for (const { url: site, follow: f } of queue) {
+    if (visited.has(site)) continue;
+    visited.add(site);
     try {
-      const found = await scrapeSite(browser, site, auth, waitMs);
-      console.log(`${site}: ${found.length} streams`);
-      streams.push(...found);
+      const { streams: found, links } = await scrapeSite(browser, site, auth, waitMs, f);
+      const fresh = found.filter((s) => !seen.has(s.url) && seen.add(s.url));
+      console.log(`${site}: ${fresh.length} streams${links.length ? `, following ${Math.min(links.length, maxFollow)} links` : ''}`);
+      streams.push(...fresh);
+      queue.push(...links.slice(0, maxFollow).map((url) => ({ url, follow: null })));
     } catch (e) {
       console.error(`${site}: ${e.message}`);
     }

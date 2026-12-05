@@ -27,6 +27,8 @@ jobs:
           SITES: ${{ vars.SITES }}
           AUTH_HEADERS: ${{ secrets.AUTH_HEADERS }}
           WAIT_MS: ${{ vars.WAIT_MS || '10000' }}
+          FOLLOW: ${{ vars.FOLLOW }}
+          MAX_FOLLOW: ${{ vars.MAX_FOLLOW || '30' }}
       - name: Commit playlist
         run: |
           git config user.name github-actions[bot]
