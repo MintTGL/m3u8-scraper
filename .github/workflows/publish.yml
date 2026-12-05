@@ -2,7 +2,7 @@ name: Publish playlist
 
 on:
   schedule:
-    - cron: '0 */2 * * *'
+    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -38,7 +38,7 @@ jobs:
           REPO: ${{ github.repository_owner }}/m3u8-playlist
         run: |
           gh release view playlist -R "$REPO" >/dev/null 2>&1 ||
-            gh release create playlist -R "$REPO" --title "Playlist" --notes "Refreshed every 2 hours."
+            gh release create playlist -R "$REPO" --title "Playlist" --notes "Refreshed every 15 minutes."
           shopt -s nullglob
           gh release upload playlist playlist.m3u8 logos/*.png -R "$REPO" --clobber
           # Drop logos of matches no longer in the playlist (a release holds at most 1000 files).
