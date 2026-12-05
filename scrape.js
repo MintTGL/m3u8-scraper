@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 
 // Headers a player needs to replay the request the browser made.
 const KEEP = ['referer', 'origin', 'user-agent', 'cookie', 'authorization'];
+const QUALITY = /^\s*(HD\s*\d*|FHD|Full\s*HD|SD|4K|\d{3,4}p)\s*$/i;
+const QUALITY_WAIT_MS = 6_000; // time for the player to request the stream after a quality click
 const STREAM = /https?:\/\/[^"'\s<>]+?\.(?:m3u8|flv)[^"'\s<>]*/gi;
 
 export function buildPlaylist(streams) {
@@ -23,6 +25,11 @@ export function buildPlaylist(streams) {
 // The URL's path itself ends in .m3u8/.flv (not e.g. a player page with ?streamUrl=...m3u8).
 const isStream = (u) => {
   try { return /\.(m3u8|flv)$/i.test(new URL(u).pathname); } catch { return false; }
+};
+
+const hostPath = (u) => {
+  const x = new URL(u);
+  return x.host + x.pathname;
 };
 
 // Stream links written in HTML/JS, incl. JSON escaped as \/ or HTML-escaped as &quot; / &amp;.
@@ -51,18 +58,25 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
   const extraHeaders = auth[new URL(site).hostname] || {};
   const ctx = await browser.newContext({ extraHTTPHeaders: extraHeaders });
   const page = await ctx.newPage();
-  const found = new Map(); // url -> Promise<headers>
+  const found = new Map(); // url -> { headers: Promise<headers>, label }
   const frames = new Set();
+  let label; // quality button being tried (HD1, FHD, ...)
   // Catches m3u8/flv fetched by players, including inside iframes.
   page.on('request', (req) => {
     const url = req.url();
-    if (!isStream(url) || req.redirectedFrom() || found.has(url)) return;
+    if (!isStream(url) || req.redirectedFrom()) return;
+    // Already have it, or it's a CDN edge copy of one we have (https://edge/<orig host>/<orig path>?session=… locked to this IP).
+    const known = [...found.keys()].find((f) => hostPath(url).endsWith(hostPath(f)));
+    if (known) {
+      found.get(known).label ||= label; // e.g. the default stream, re-requested by its own button
+      return;
+    }
     // Only a player's first stream: later ones are its variant/session playlists (often locked to this browser's IP).
     // shortcut: a player that loads an ad playlist first would hide the real one; track per-frame order if that happens.
     const frame = req.frame();
     if (frames.has(frame)) return;
     frames.add(frame);
-    found.set(url, req.allHeaders());
+    found.set(url, { headers: req.allHeaders(), label });
   });
   try {
     // Don't wait for 'networkidle': ad-heavy pages never go quiet. The fixed wait gives the player time instead.
@@ -81,9 +95,19 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
     }
     // Moved on (interstitial clicked or reloaded with auth): give the new page its own wait.
     if (page.url() !== before || landed) await page.waitForTimeout(waitMs);
+    // Quality buttons (HD1 / HD2 / FHD ...): click each so the player loads that stream too.
+    const qualities = page.locator('button').filter({ hasText: QUALITY });
+    for (let n = await qualities.count(), q = 0; q < n; q++) {
+      label = (await qualities.nth(q).innerText()).trim();
+      frames.clear(); // the player may switch streams in the same frame
+      // dispatchEvent: ad popups often cover the buttons.
+      await qualities.nth(q).dispatchEvent('click').catch(() => {});
+      await page.waitForTimeout(QUALITY_WAIT_MS);
+    }
+    label = undefined;
     // Links sitting in the HTML/JS that the player didn't request yet.
     for (const url of findStreams(await page.content())) {
-      if (!found.has(url)) found.set(url, Promise.resolve({ referer: page.url(), ...lower(landed || extraHeaders) }));
+      if (!found.has(url)) found.set(url, { headers: Promise.resolve({ referer: page.url(), ...lower(landed || extraHeaders) }) });
     }
     // Pages linked from here to scrape too (e.g. match pages from a schedule page).
     const links = follow
@@ -94,8 +118,9 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
     const group = new URL(page.url()).hostname;
     const out = [];
     let i = 0;
-    for (const [url, h] of found) {
-      out.push({ name: found.size > 1 ? `${title} #${++i}` : title, url, headers: pick(await h), logos, group });
+    for (const [url, { headers, label: q }] of found) {
+      const name = q ? `${title} - ${q}` : found.size > 1 ? `${title} #${++i}` : title;
+      out.push({ name, url, headers: pick(await headers), logos, group });
     }
     return { streams: out, links: [...new Set(links)] };
   } finally {
