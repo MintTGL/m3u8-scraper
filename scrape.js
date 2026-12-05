@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 
 // Headers a player needs to replay the request the browser made.
 const KEEP = ['referer', 'origin', 'user-agent', 'cookie', 'authorization'];
-const M3U8 = /https?:\/\/[^"'\s<>]+?\.m3u8[^"'\s<>]*/gi;
+const STREAM = /https?:\/\/[^"'\s<>]+?\.(?:m3u8|flv)[^"'\s<>]*/gi;
 
 export function buildPlaylist(streams) {
   const lines = ['#EXTM3U'];
@@ -38,10 +38,10 @@ async function scrapeSite(browser, site, auth, waitMs) {
   const ctx = await browser.newContext({ extraHTTPHeaders: extraHeaders });
   const page = await ctx.newPage();
   const found = new Map(); // url -> Promise<headers>
-  // Catches m3u8 fetched by players, including inside iframes.
+  // Catches m3u8/flv fetched by players, including inside iframes.
   page.on('request', (req) => {
     const url = req.url();
-    if (/\.m3u8(\?|$)/i.test(url) && !found.has(url)) found.set(url, req.allHeaders());
+    if (/\.(m3u8|flv)(\?|$)/i.test(url) && !found.has(url)) found.set(url, req.allHeaders());
   });
   try {
     await page.goto(site, { waitUntil: 'networkidle', timeout: 60_000 }).catch(() => {});
@@ -57,7 +57,7 @@ async function scrapeSite(browser, site, auth, waitMs) {
     await page.waitForTimeout(waitMs);
     // Links sitting in the HTML/JS that the player didn't request yet.
     const html = (await page.content()).replaceAll('\\/', '/').replaceAll('&amp;', '&');
-    for (const [url] of html.matchAll(M3U8)) {
+    for (const [url] of html.matchAll(STREAM)) {
       if (!found.has(url)) found.set(url, Promise.resolve({ referer: page.url(), ...lower(landed || extraHeaders) }));
     }
     const title = (await page.title()) || new URL(site).hostname;
@@ -87,7 +87,7 @@ async function main() {
   for (const site of sites) {
     try {
       const found = await scrapeSite(browser, site, auth, waitMs);
-      console.log(`${site}: ${found.length} m3u8`);
+      console.log(`${site}: ${found.length} streams`);
       streams.push(...found);
     } catch (e) {
       console.error(`${site}: ${e.message}`);
@@ -96,7 +96,7 @@ async function main() {
   await browser.close();
 
   // Don't overwrite a good playlist with an empty one.
-  if (!streams.length) throw new Error('no m3u8 links found on any site');
+  if (!streams.length) throw new Error('no m3u8/flv links found on any site');
   await writeFile(out, buildPlaylist(streams));
   console.log(`wrote ${streams.length} streams to ${out}`);
 }
