@@ -31,7 +31,7 @@ async function passInterstitial(page) {
   // dispatchEvent still works if a leftover overlay covers the button.
   await go.dispatchEvent('click');
   await page.waitForURL((u) => u.href !== from, { timeout: 30_000 }).catch(() => {});
-  await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => {});
+  await page.waitForLoadState('domcontentloaded', { timeout: 60_000 }).catch(() => {});
 }
 
 async function scrapeSite(browser, site, auth, waitMs, follow) {
@@ -45,7 +45,10 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
     if (/\.(m3u8|flv)(\?|$)/i.test(url) && !found.has(url)) found.set(url, req.allHeaders());
   });
   try {
-    await page.goto(site, { waitUntil: 'networkidle', timeout: 60_000 }).catch(() => {});
+    // Don't wait for 'networkidle': ad-heavy pages never go quiet. The fixed wait gives the player time instead.
+    await page.goto(site, { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => {});
+    await page.waitForTimeout(waitMs);
+    const before = page.url();
     await passInterstitial(page);
     // Ended up on another host (shortener/redirect) that has its own auth: reload with it.
     if (page.url() !== site) console.log(`${site} -> ${page.url()}`);
@@ -53,9 +56,10 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
     if (landed && landed !== extraHeaders) {
       await ctx.setExtraHTTPHeaders(landed);
       found.clear();
-      await page.reload({ waitUntil: 'networkidle', timeout: 60_000 }).catch(() => {});
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => {});
     }
-    await page.waitForTimeout(waitMs);
+    // Moved on (interstitial clicked or reloaded with auth): give the new page its own wait.
+    if (page.url() !== before || landed) await page.waitForTimeout(waitMs);
     // Links sitting in the HTML/JS that the player didn't request yet.
     const html = (await page.content()).replaceAll('\\/', '/').replaceAll('&amp;', '&');
     for (const [url] of html.matchAll(STREAM)) {
@@ -89,25 +93,35 @@ async function main() {
   // e.g. FOLLOW=/truc-tiep/ : also scrape links on each SITES page whose URL matches this regex (one level deep).
   const follow = process.env.FOLLOW ? new RegExp(process.env.FOLLOW) : null;
   const maxFollow = Number(process.env.MAX_FOLLOW || 30);
+  const concurrency = Number(process.env.CONCURRENCY || 5);
 
   const browser = await chromium.launch();
-  const streams = [];
+  // Scrape `urls` with `concurrency` pages open at once; results keep the input order.
+  const scrapeAll = async (urls, f) => {
+    const results = [];
+    let next = 0;
+    const worker = async () => {
+      while (next < urls.length) {
+        const i = next++;
+        const site = urls[i];
+        try {
+          results[i] = await scrapeSite(browser, site, auth, waitMs, f);
+          const { streams: s, links } = results[i];
+          console.log(`${site}: ${s.length} streams${links.length ? `, following ${Math.min(links.length, maxFollow)} links` : ''}`);
+        } catch (e) {
+          console.error(`${site}: ${e.message}`);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, worker));
+    return results.filter(Boolean);
+  };
+
+  const roots = await scrapeAll([...new Set(sites)], follow);
+  const linked = [...new Set(roots.flatMap((r) => r.links.slice(0, maxFollow)))].filter((u) => !sites.includes(u));
+  const pages = [...roots, ...(await scrapeAll(linked, null))];
   const seen = new Set();
-  const queue = sites.map((url) => ({ url, follow }));
-  const visited = new Set();
-  for (const { url: site, follow: f } of queue) {
-    if (visited.has(site)) continue;
-    visited.add(site);
-    try {
-      const { streams: found, links } = await scrapeSite(browser, site, auth, waitMs, f);
-      const fresh = found.filter((s) => !seen.has(s.url) && seen.add(s.url));
-      console.log(`${site}: ${fresh.length} streams${links.length ? `, following ${Math.min(links.length, maxFollow)} links` : ''}`);
-      streams.push(...fresh);
-      queue.push(...links.slice(0, maxFollow).map((url) => ({ url, follow: null })));
-    } catch (e) {
-      console.error(`${site}: ${e.message}`);
-    }
-  }
+  const streams = pages.flatMap((r) => r.streams).filter((s) => !seen.has(s.url) && seen.add(s.url));
   await browser.close();
 
   // Don't overwrite a good playlist with an empty one.
