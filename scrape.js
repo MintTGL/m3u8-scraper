@@ -117,9 +117,12 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
     const logos = await findLogos(page, title);
     const group = new URL(page.url()).hostname;
     const out = [];
-    let i = 0;
+    const used = new Map(); // name -> count, so two 720p links of one match become "720p" and "720p (2)"
     for (const [url, { headers, label: q }] of found) {
-      const name = q ? `${title} - ${q}` : found.size > 1 ? `${title} #${++i}` : title;
+      const base = channelName(title, q, url);
+      const n = (used.get(base) || 0) + 1;
+      used.set(base, n);
+      const name = n > 1 ? `${base} (${n})` : base;
       out.push({ name, url, headers: pick(await headers), logos, group });
     }
     return { streams: out, links: [...new Set(links)] };
@@ -131,6 +134,13 @@ async function scrapeSite(browser, site, auth, waitMs, follow) {
 // "Trực tiếp Napoli vs Lecce vào 02:45" -> ['Napoli', 'Lecce']
 export const teamsFromTitle = (title) =>
   title.match(/(?:trực tiếp\s+)?(.+?)\s+vs\.?\s+(.+?)(?:\s+(?:vào|lúc)\s|\s+[-|]\s|$)/i)?.slice(1, 3) ?? [];
+
+// "FHD - Napoli - Lecce". Quality: the button clicked, else from the URL (…@720p.m3u8), else HD.
+export function channelName(title, label, url) {
+  const q = label || url.match(/\d{3,4}p/i)?.[0] || 'HD';
+  const teams = teamsFromTitle(title);
+  return [q, ...(teams.length ? teams : [title])].join(' - ');
+}
 
 // [home, away] logo URLs: images whose alt is the team name (giovang), else xoilac's team-logo class.
 // shortcut: covers the two sites tested; a new site whose logos have neither needs its selector added here.

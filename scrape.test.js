@@ -43,3 +43,10 @@ test('stream links must have a stream path; " | " ends a team name', async () =>
   assert.deepEqual(findStreams('"https://p.x/embed/?id=1&streamUrl=https%3A%2F%2Fc.x%2Fplaylist.m3u8&a=1" "https://c.x/live/p.m3u8?s=1"'), ['https://c.x/live/p.m3u8?s=1']);
   assert.deepEqual(teamsFromTitle('Trực tiếp Napoli vs Lecce | Serie A | Chuối Chiên TV'), ['Napoli', 'Lecce']);
 });
+
+test('channel names: Quality - Home - Away', async () => {
+  const { channelName } = await import('./scrape.js');
+  assert.equal(channelName('Trực tiếp Napoli vs Lecce | Serie A | Chuối Chiên TV', 'FHD', 'https://c/x.m3u8'), 'FHD - Napoli - Lecce');
+  assert.equal(channelName('Trực tiếp Napoli vs Lecce vào 02:45 06/12', undefined, 'https://c/1_hd@720p.m3u8'), '720p - Napoli - Lecce');
+  assert.equal(channelName('Some Show', undefined, 'https://c/live.flv'), 'HD - Some Show');
+});
